@@ -63,14 +63,22 @@ import {
 	describeNetworkFailure,
 	eitherSignal,
 	isTimeoutFailure,
-	parseStorageError,
 	roleRefusalMessage,
 	storageOrigin,
 	withServerDetail,
 	type ApiConnection,
 } from './GenericFunctions';
 import { PIPELEX_STORAGE_SCHEME, uploadTimeoutMs } from './PipelexApiShapes';
-import { bodyBytes, guardBody, readRefusalPrefix, storageReadDeadline, type BodyStream } from './StorageReads';
+import {
+	bodyBytes,
+	guardBody,
+	readCapped,
+	readRefusalPrefix,
+	storageFailure,
+	storageReadDeadline,
+	type StorageReadFailure,
+	type TakeBytes,
+} from './StorageReads';
 
 // ── Constants ────────────────────────────────────────────────────────
 
@@ -499,10 +507,7 @@ function decodeDataUrl(url: string, maxBytes: number): Buffer | 'malformed' | 't
 }
 
 /** Why a stored text could not be loaded: a reason in the SDK's vocabulary, and the sentence a person reads. */
-interface LoadFailure {
-	reason: string;
-	detail: string;
-}
+type LoadFailure = StorageReadFailure;
 
 /** The value one stored text holds: its UTF-8 text, or for a JSON value the object that text serializes. */
 function decodeStoredValue(kind: StoredTextKind, bytes: Buffer): { value: unknown } | LoadFailure {
@@ -726,56 +731,6 @@ function readResolution(item: unknown): Resolution {
 /** Whether a link expires too soon to start its read: within {@link LINK_EXPIRY_MARGIN_MS}. */
 function expiresSoon(resolution: { expiresAt: number | undefined }): boolean {
 	return resolution.expiresAt !== undefined && resolution.expiresAt - LINK_EXPIRY_MARGIN_MS <= Date.now();
-}
-
-/**
- * Takes `bytes` from the item's budget of {@link STORED_TEXTS_ITEM_MAX_BYTES}, answering whether
- * the item's texts together are still within it.
- */
-type TakeBytes = (bytes: number) => boolean;
-
-/**
- * Read a stream to its end, refusing it once it crosses `maxBytes` (`'too_large'`) or the item's
- * budget (`'item_too_large'`); the stream is then destroyed, never read further.
- */
-async function readCapped(
-	stream: BodyStream,
-	maxBytes: number,
-	take: TakeBytes,
-): Promise<Buffer | 'too_large' | 'item_too_large'> {
-	const chunks: Buffer[] = [];
-	let total = 0;
-	try {
-		for await (const chunk of stream) {
-			const bytes = bodyBytes(chunk);
-			total += bytes.length;
-			if (total > maxBytes) return 'too_large';
-			if (!take(bytes.length)) return 'item_too_large';
-			chunks.push(bytes);
-		}
-	} finally {
-		if (!stream.destroyed) stream.destroy();
-	}
-	return Buffer.concat(chunks);
-}
-
-/** The verdict for storage's answer when it is not a `2xx`: never the link, nor its body past its code and message. */
-function storageFailure(statusCode: number, body: string): LoadFailure {
-	const refusal = parseStorageError(body);
-	const status = refusal.code ? `${statusCode} ${refusal.code}` : String(statusCode);
-	if (statusCode >= 300 && statusCode < 400) {
-		return {
-			reason: 'redirect_refused',
-			detail: `storage answered with a redirect (${status}), which is not followed: a signed link is valid only where it was signed.`,
-		};
-	}
-	if (statusCode === 404 || statusCode === 410 || refusal.code === 'NoSuchKey') {
-		return { reason: 'not_found', detail: `storage no longer holds it (${status}).` };
-	}
-	if (statusCode === 401 || statusCode === 403) {
-		return { reason: 'store_refused', detail: `storage refused the signed link (${status}). Retry the item.` };
-	}
-	return { reason: 'store_error', detail: `storage failed to send it (${status}). Retry the item.` };
 }
 
 /**
