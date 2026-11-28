@@ -41,7 +41,8 @@ import {
 	runSourceError,
 	storedFileInput,
 } from '../nodes/Pipelex/GenericFunctions';
-import type { HostedStartBody } from '../nodes/Pipelex/PipelexApiShapes';
+import type { HostedStartBody, RunArtifactLink } from '../nodes/Pipelex/PipelexApiShapes';
+import { ARTIFACT_LINKS_FIELD } from '../nodes/Pipelex/ResultArtifacts';
 import { loadStoredTexts } from '../nodes/Pipelex/StoredTexts';
 
 describe('POST /v1/start — the exact body this node sends', () => {
@@ -244,6 +245,14 @@ describe('GET /v1/runs/{id}/results — the response contract this node reads', 
 		expect([...RESULT_ARTIFACTS]).toEqual(routeArtifacts.filter((name) => name !== 'graph_spec'));
 		// `main_stuff` must stay selected: the completed-run invariant reads it.
 		expect(RESULT_ARTIFACTS).toContain('main_stuff');
+	});
+
+	it('pins artifact_links: the field naming the artifacts handed back by reference, and the link fields read', () => {
+		// `RunResultsResponse.artifact_links` / `RunArtifactLink` on the hosted
+		// route: keyed by the `?artifacts=` vocabulary, each entry `{ url, expires_at }`.
+		expect(ARTIFACT_LINKS_FIELD).toBe('artifact_links');
+		const link: RunArtifactLink = { url: 'https://store.example/f.json', expires_at: '2026-11-28T00:15:00Z' };
+		expect(Object.keys(link).sort()).toEqual(['expires_at', 'url']);
 	});
 
 	it('pins the HTTP status → meaning mapping', () => {

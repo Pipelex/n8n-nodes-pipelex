@@ -1,15 +1,19 @@
 /**
  * Storage reads — the plumbing every read of bytes from storage through a signed link shares.
  *
- * Two reads use it: the File resource's Download (`downloadFromLink` in `FileFunctions.ts`), which
- * streams a file into n8n's binary data, and the stored texts' loading (`readSignedLink` in
- * `StoredTexts.ts`), which reads a long text into memory. Each keeps its own request, its own
- * reading of the body and its own messages; what they share is here:
+ * Three reads use it: the File resource's Download (`downloadFromLink` in `FileFunctions.ts`), which
+ * streams a file into n8n's binary data, the stored texts' loading (`readSignedLink` in
+ * `StoredTexts.ts`), which reads a long text into memory, and the result artifacts the results
+ * route hands back by reference (`readArtifactLink` in `ResultArtifacts.ts`), each read into memory
+ * and parsed as JSON. Each keeps its own request and its own messages; what they share is here:
  *
  * - **The bytes of a body**, whichever form n8n hands it in: bytes, or a stream for a request sent
  *   with `encoding: 'stream'`.
  * - **The refusal's prefix**: storage writes its error document at the start of the body, so only
- *   its first {@link STORAGE_ERROR_BODY_MAX_BYTES} are read, the stream destroyed after them.
+ *   its first {@link STORAGE_ERROR_BODY_MAX_BYTES} are read, the stream destroyed after them, and
+ *   the refusal's verdict, {@link storageFailure}, for the two reads into memory.
+ * - **The capped read into memory** ({@link readCapped}): a body read to its end and refused once
+ *   it crosses its own cap or the item's budget.
  * - **The deadline**: an `AbortSignal.timeout` the node owns, linked with whatever else stops the
  *   read (the execution's cancel signal, or a sibling read's failure). With a stream the exchange
  *   outlasts the request: axios answers once storage's headers arrive and its own `timeout` stops
@@ -22,7 +26,7 @@
 
 import type { IExecuteFunctions } from 'n8n-workflow';
 
-import { eitherSignal } from './GenericFunctions';
+import { eitherSignal, parseStorageError } from './GenericFunctions';
 
 /** How much of storage's error body is read — where S3 writes its `<Code>` and `<Message>`. */
 export const STORAGE_ERROR_BODY_MAX_BYTES = 16 * 1024;
@@ -151,4 +155,60 @@ export function guardBody(
 			if (stream && !stream.destroyed) stream.destroy();
 		},
 	};
+}
+
+/** Why a read from storage failed: a short reason code, and the sentence a person reads. */
+export interface StorageReadFailure {
+	reason: string;
+	detail: string;
+}
+
+/**
+ * Takes `bytes` from the item's budget for one kind of read, answering whether what the item has
+ * read together is still within it.
+ */
+export type TakeBytes = (bytes: number) => boolean;
+
+/**
+ * Read a stream to its end, refusing it once it crosses `maxBytes` (`'too_large'`) or the item's
+ * budget (`'item_too_large'`); the stream is then destroyed, never read further.
+ */
+export async function readCapped(
+	stream: BodyStream,
+	maxBytes: number,
+	take: TakeBytes,
+): Promise<Buffer | 'too_large' | 'item_too_large'> {
+	const chunks: Buffer[] = [];
+	let total = 0;
+	try {
+		for await (const chunk of stream) {
+			const bytes = bodyBytes(chunk);
+			total += bytes.length;
+			if (total > maxBytes) return 'too_large';
+			if (!take(bytes.length)) return 'item_too_large';
+			chunks.push(bytes);
+		}
+	} finally {
+		if (!stream.destroyed) stream.destroy();
+	}
+	return Buffer.concat(chunks);
+}
+
+/** The verdict for storage's answer when it is not a `2xx`: never the link, nor its body past its code and message. */
+export function storageFailure(statusCode: number, body: string): StorageReadFailure {
+	const refusal = parseStorageError(body);
+	const status = refusal.code ? `${statusCode} ${refusal.code}` : String(statusCode);
+	if (statusCode >= 300 && statusCode < 400) {
+		return {
+			reason: 'redirect_refused',
+			detail: `storage answered with a redirect (${status}), which is not followed: a signed link is valid only where it was signed.`,
+		};
+	}
+	if (statusCode === 404 || statusCode === 410 || refusal.code === 'NoSuchKey') {
+		return { reason: 'not_found', detail: `storage no longer holds it (${status}).` };
+	}
+	if (statusCode === 401 || statusCode === 403) {
+		return { reason: 'store_refused', detail: `storage refused the signed link (${status}). Retry the item.` };
+	}
+	return { reason: 'store_error', detail: `storage failed to send it (${status}). Retry the item.` };
 }

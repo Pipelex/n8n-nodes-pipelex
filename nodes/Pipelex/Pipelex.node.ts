@@ -5,6 +5,7 @@ import {
 	type IBinaryData,
 	type IDataObject,
 	type IExecuteFunctions,
+	type IN8nHttpFullResponse,
 	type INodeExecutionData,
 	type INodeType,
 	type INodeTypeDescription,
@@ -45,6 +46,7 @@ import {
 	type ResultOutcome,
 } from './GenericFunctions';
 import { DEFAULT_DEGRADED_RETRY_SECONDS, type HostedStartBody, type StartAck, type StoredFileInput } from './PipelexApiShapes';
+import { loadReferencedArtifacts } from './ResultArtifacts';
 import { storedUploadKey, storedUploads } from './StoredUploads';
 import { lacksStoredTextConcepts, loadStoredTexts } from './StoredTexts';
 
@@ -588,6 +590,26 @@ async function enrichFailureOutcome(
 }
 
 /**
+ * One read of a run's results, mapped to its meaning by `mapResultResponse`. A `200` first has
+ * every artifact the route handed back by reference fetched from its link and put in its field
+ * (`loadReferencedArtifacts`), so the completed-run check, the stored texts' concepts and the
+ * mid-write wait all read the artifacts as if they had arrived inline; one that cannot be fetched
+ * fails the item here, never as a mid-write read. The raw response comes back too, for the
+ * degraded-outage error, which carries its body.
+ */
+async function readResult(
+	ctx: IExecuteFunctions,
+	conn: ApiConnection,
+	runId: string,
+	itemIndex: number,
+): Promise<{ response: IN8nHttpFullResponse; outcome: ResultOutcome }> {
+	const response = await requestResult(ctx, conn, runId);
+	let body = (response.body ?? {}) as IDataObject;
+	if (response.statusCode === 200) body = await loadReferencedArtifacts(ctx, body, itemIndex);
+	return { response, outcome: mapResultResponse(response.statusCode, body, response.headers ?? {}) };
+}
+
+/**
  * Poll a run's results endpoint until it reaches a terminal state — the one
  * loop shared by Start & Wait for Result (fed by its own StartAck) and
  * Poll & Get Result (fed by the user-supplied pipeline_run_id); the n8n
@@ -614,12 +636,7 @@ async function pollForResultLoop(
 	let consecutiveMidWrite = 0;
 
 	for (;;) {
-		const response = await requestResult(ctx, conn, runId);
-		const mapped = mapResultResponse(
-			response.statusCode,
-			(response.body ?? {}) as IDataObject,
-			response.headers ?? {},
-		);
+		const { response, outcome: mapped } = await readResult(ctx, conn, runId, itemIndex);
 
 		// The runtime writes `output_form` after `main_stuff`, so a completed result
 		// may not yet say which of its values are long texts. That is the mid-write
@@ -860,12 +877,7 @@ async function getRunResult(
 	itemIndex: number,
 ): Promise<IDataObject> {
 	const runId = readRunId(ctx, itemIndex);
-	const response = await requestResult(ctx, conn, runId);
-	const outcome = mapResultResponse(
-		response.statusCode,
-		(response.body ?? {}) as IDataObject,
-		response.headers ?? {},
-	);
+	const { outcome } = await readResult(ctx, conn, runId, itemIndex);
 	if (outcome.kind === 'completed') {
 		return { ...(await loadStoredTexts(ctx, conn, outcome.body, itemIndex)), status: 'COMPLETED' };
 	}
