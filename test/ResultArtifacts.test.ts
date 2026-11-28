@@ -312,6 +312,24 @@ describe('result artifacts handed back by reference — fetched and put in place
 		expect(boundary.fetched).toHaveLength(0);
 	});
 
+	it('hands a body that is not a JSON object on to the completed-run check rather than throwing', async () => {
+		const { boundary, http } = mockBoundary({ body: {} });
+		const httpOf = async (o: RequestOptions): Promise<IN8nHttpFullResponse> =>
+			o.url.startsWith(RESULTS_URL) ? fullResponse(200, '<html>Not the API</html>') : http(o);
+		const item = await itemOf(httpOf);
+		expect(item.status).toBe('RUNNING');
+		expect(boundary.fetched).toHaveLength(0);
+	});
+
+	it('fetches nothing for a result still being written, and drops its links', async () => {
+		const body = resultsBody(['working_memory'], { main_stuff: null });
+		const { boundary, http } = mockBoundary({ body, files: { working_memory: WORKING_MEMORY } });
+		const item = await itemOf(http);
+		expect(item.status).toBe('RUNNING');
+		expect(boundary.fetched).toHaveLength(0);
+		expect(JSON.stringify(item)).not.toContain(SECRET_SIGNATURE);
+	});
+
 	it('drops a link to an artifact the node did not ask for, unread', async () => {
 		const body = resultsBody([]);
 		body.artifact_links = { graph_spec: artifactLink('graph_spec') };

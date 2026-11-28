@@ -240,8 +240,10 @@ async function readArtifactLink(
  * A `200` results body with every artifact the node asked for that the route handed back by
  * reference fetched from its link and put in its field, the `tokens_usages` envelope unpacked onto
  * `tokens_usages` and `usage_assembly_error`, and `artifact_links` dropped. The body passed in is
- * never changed: a new one is returned, or the same one when it carries no `artifact_links`. A link
- * to an artifact the node did not ask for is dropped unread.
+ * never changed: a new one is returned, or the same one when it carries no `artifact_links` or is
+ * not a JSON object. A link to an artifact the node did not ask for is dropped unread, and so is
+ * every link of a body still being written (`main_stuff` null with no link of its own), which the
+ * caller reads again.
  *
  * An artifact that cannot be fetched (a malformed link, storage unreachable or refusing, a file
  * that is not JSON, over the item's cap or past the deadline) fails the item naming the artifact,
@@ -252,9 +254,17 @@ export async function loadReferencedArtifacts(
 	result: IDataObject,
 	itemIndex: number,
 ): Promise<IDataObject> {
+	// A body that is not a JSON object (an empty body, an HTML page from a Base URL that is not the
+	// API) carries no links: it goes on to the completed-run check as it came.
+	if (result === null || typeof result !== 'object' || Array.isArray(result)) return result;
 	if (!(ARTIFACT_LINKS_FIELD in result)) return result;
 	const { [ARTIFACT_LINKS_FIELD]: links, ...filled } = result;
 	if (links === null || links === undefined) return filled;
+	// A `main_stuff` that is null with no link was not written yet: the read is mid-write and will be
+	// repeated, so nothing is fetched for it, and the links are dropped unread.
+	const linkedMainStuff =
+		typeof links === 'object' && !Array.isArray(links) && 'main_stuff' in (links as Record<string, unknown>);
+	if ((filled.main_stuff === null || filled.main_stuff === undefined) && !linkedMainStuff) return filled;
 	const runId = typeof result.pipeline_run_id === 'string' ? result.pipeline_run_id : '';
 	const scope: FetchContext = { ctx, itemIndex, runId };
 	if (typeof links !== 'object' || Array.isArray(links)) {
