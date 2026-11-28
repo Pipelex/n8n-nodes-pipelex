@@ -271,6 +271,25 @@ export interface RunResults {
 	 * branch on this, not on the list.
 	 */
 	usage_assembly_error?: string | null;
+	/**
+	 * Present only when the route handed artifacts back by reference, because
+	 * inline they would have taken the body past the API Gateway's limit: keyed
+	 * by the artifact's name as `?artifacts=` names it, each artifact so handed
+	 * back reading `null` in its own field (both `tokens_usages` and
+	 * `usage_assembly_error` for the usage envelope, whose stored file holds
+	 * both). Server-authoritative (`RunResultsResponse.artifact_links` in
+	 * `platform/routers/v1/runs.py`, platform 0.138.0); the node fetches each one
+	 * and fills its field in `ResultArtifacts.loadReferencedArtifacts`, then
+	 * drops the map from its item.
+	 */
+	artifact_links?: Record<string, RunArtifactLink>;
+}
+
+/** Where a result artifact handed back by reference is fetched: a GET of its stored file, signed for fifteen minutes. */
+export interface RunArtifactLink {
+	url: string;
+	/** ISO 8601 date-time. */
+	expires_at: string;
 }
 
 /** Default poll backoff when the server sends no `Retry-After` — matches the

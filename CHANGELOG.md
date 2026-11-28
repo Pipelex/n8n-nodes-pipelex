@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.4.1] - 2026-11-28
+
+### Fixed
+
+- **Large results arrive whole**: when a run's results would be too large for the Pipelex API to send inline, the API hands its largest artifacts back as short-lived links to their stored files (`artifact_links`), with `null` in their fields; `Start & Wait for Result`, `Poll & Get Result` and `Get Run Result` now fetch each such artifact from storage and put it in its field, the usage file unpacked onto `tokens_usages` and `usage_assembly_error`, so the item carries `main_stuff`, `working_memory` and the rest as for any other run, and its long texts still load; the storage links inside such an artifact, such as an image's `public_url`, arrive as the run stored them rather than refreshed, so they may have expired. An artifact that cannot be fetched fails the item saying it was handed back by reference and why, with the `pipeline_run_id` to fetch again, where such a run used to wait as if its result were still being written and then fail; the n8n instance must reach storage, and the links never appear in the item.
+
 ## [v0.4.0] - 2026-11-16
 
 ### Added
