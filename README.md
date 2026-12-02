@@ -92,7 +92,7 @@ The Pipelex node has a **Resource** selector: **Run** (the default) runs your me
 | **Poll & Get Result** | Waits for an **already-started** run by `pipeline_run_id`: polls until it finishes or Max Wait is exceeded (then the same "still running" output, not an error). | `GET /v1/runs/{pipeline_run_id}/results` (polled) | `{ status, pipeline_run_id, main_stuff }` |
 | **Get Run Result** | Fetches a run's result **once** by `pipeline_run_id` — no polling. Returns `status: "RUNNING"` while still in flight, the result when `COMPLETED`. | `GET /v1/runs/{pipeline_run_id}/results` | `{ status, pipeline_run_id, main_stuff }` |
 
-A long text in `main_stuff`, which Pipelex stores apart from the result, arrives loaded as its value (`text`, `inner_html` or `json_obj`), never as a reference: the node resolves it through `POST /v1/resolve-storage-url/bulk` and reads it from storage before emitting the item ([usage](docs/usage.md#long-texts-arrive-loaded)).
+A long text in `main_stuff`, which Pipelex stores apart from the result, arrives loaded as its value (`text`, `inner_html` or `json_obj`), never as a reference: the node resolves it through `POST /v1/resolve-storage-url/bulk` and reads it from storage before emitting the item ([usage](docs/usage.md#long-texts-arrive-loaded)). An `Audio` in `main_stuff`, such as a method's generated speech, also arrives as binary data on the item, the first file in `data`, with `binary_fields` naming the path of each one ([usage](docs/usage.md#audio-arrives-as-binary-data)).
 
 **Which one to use?**
 
@@ -111,7 +111,7 @@ A long text in `main_stuff`, which Pipelex stores apart from the result, arrives
 | **MTHDS Bundles** | `mthds_contents` | Your method, pasted inline — one entry per bundle file. |
 | **Python Files** | `files` | Custom PipeFunc Python for the pasted method (`funcs/*.py`, `structures/*.py`, `requirements.txt`). Shipped together with the bundle as one method bundle; requires a sandbox-hosted runner. |
 | **Inputs** | `inputs` | JSON object whose keys match your pipeline's expected inputs. Defaults to `{}`. |
-| **Binary Inputs** | `inputs` | Rows of **Input Name** + **Input Binary Field** (default `data`): each fills a `Document` or `Image` input with a file from the incoming item, such as a Gmail attachment (`attachment_0`) or a Drive download. The node uploads the file to Pipelex storage and passes its `pipelex-storage://` reference, with the file name and MIME type. An input set here must not also be set in Inputs. See the [usage guide](docs/usage.md#files-from-earlier-nodes-binary-inputs). |
+| **Binary Inputs** | `inputs` | Rows of **Input Name** + **Input Binary Field** (default `data`): each fills a `Document`, `Image` or `Audio` input with a file from the incoming item, such as a Gmail attachment (`attachment_0`), a Drive download or a voice memo. The node uploads the file to Pipelex storage and passes its `pipelex-storage://` reference, with the file name and MIME type. An input set here must not also be set in Inputs. See the [usage guide](docs/usage.md#files-from-earlier-nodes-binary-inputs). |
 | **Pipe Code** | `pipe_code` | Which pipe to run. Empty = the method's `main_pipe`. |
 | **Output Name** | `output_name` | Optional name of the output variable. |
 | **Output Multiplicity** | `output_multiplicity` | Optional output multiplicity. |

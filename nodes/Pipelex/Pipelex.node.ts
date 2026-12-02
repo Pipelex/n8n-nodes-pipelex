@@ -3,6 +3,7 @@ import {
 	NodeConnectionTypes,
 	NodeOperationError,
 	type IBinaryData,
+	type IBinaryKeyData,
 	type IDataObject,
 	type IExecuteFunctions,
 	type IN8nHttpFullResponse,
@@ -47,6 +48,7 @@ import {
 } from './GenericFunctions';
 import { DEFAULT_DEGRADED_RETRY_SECONDS, type HostedStartBody, type StartAck, type StoredFileInput } from './PipelexApiShapes';
 import { loadReferencedArtifacts } from './ResultArtifacts';
+import { lacksAudioConcepts, loadResultAudio, type ResultWithAudio } from './ResultAudio';
 import { storedUploadKey, storedUploads } from './StoredUploads';
 import { lacksStoredTextConcepts, loadStoredTexts } from './StoredTexts';
 
@@ -589,6 +591,27 @@ async function enrichFailureOutcome(
 	}
 }
 
+/** What a Run operation gives its item: the JSON, and the binary data of the run's audio files. */
+interface RunItem {
+	json: IDataObject;
+	binary?: IBinaryKeyData;
+}
+
+/**
+ * The item of a completed run: every stored text of `main_stuff` loaded (`loadStoredTexts`), then
+ * every `Audio` of it downloaded into the item's binary data (`loadResultAudio`).
+ */
+async function completedItem(
+	ctx: IExecuteFunctions,
+	conn: ApiConnection,
+	body: IDataObject,
+	itemIndex: number,
+): Promise<RunItem> {
+	const loaded = await loadStoredTexts(ctx, conn, body, itemIndex);
+	const withAudio: ResultWithAudio = await loadResultAudio(ctx, conn, loaded, itemIndex);
+	return { ...withAudio, json: { ...withAudio.json, status: 'COMPLETED' } };
+}
+
 /**
  * One read of a run's results, mapped to its meaning by `mapResultResponse`. A `200` first has
  * every artifact the route handed back by reference fetched from its link and put in its field
@@ -628,7 +651,7 @@ async function pollForResultLoop(
 	runId: string,
 	maxWaitSeconds: number,
 	itemIndex: number,
-): Promise<IDataObject> {
+): Promise<RunItem> {
 	const abortSignal = ctx.getExecutionCancelSignal();
 	const unbounded = !maxWaitSeconds || maxWaitSeconds <= 0;
 	const deadline = unbounded ? Number.POSITIVE_INFINITY : Date.now() + maxWaitSeconds * 1000;
@@ -639,14 +662,16 @@ async function pollForResultLoop(
 		const { response, outcome: mapped } = await readResult(ctx, conn, runId, itemIndex);
 
 		// The runtime writes `output_form` after `main_stuff`, so a completed result
-		// may not yet say which of its values are long texts. That is the mid-write
-		// window too: it is waited for, bounded like a missing main_stuff, and past
-		// the bound loadStoredTexts fails the item rather than hand on a reference.
+		// may not yet say which of its values are long texts or audio files. That is
+		// the mid-write window too: it is waited for, bounded like a missing
+		// main_stuff, and past the bound loadStoredTexts or loadResultAudio fails the
+		// item rather than hand on a reference or a result without its files.
 		if (
 			mapped.kind === 'completed' &&
-			(!lacksStoredTextConcepts(mapped.body) || consecutiveMidWrite >= MAX_CONSECUTIVE_MID_WRITE)
+			((!lacksStoredTextConcepts(mapped.body) && !lacksAudioConcepts(mapped.body)) ||
+				consecutiveMidWrite >= MAX_CONSECUTIVE_MID_WRITE)
 		) {
-			return { ...(await loadStoredTexts(ctx, conn, mapped.body, itemIndex)), status: 'COMPLETED' };
+			return await completedItem(ctx, conn, mapped.body, itemIndex);
 		}
 		const outcome: Exclude<ResultOutcome, { kind: 'completed' }> =
 			mapped.kind === 'completed'
@@ -699,7 +724,7 @@ async function pollForResultLoop(
 		if (remainingMs <= 0) {
 			// Graceful degrade — don't lose the run. The output is a usable item
 			// (NOT an error): feed the pipeline_run_id to Get Run Result later.
-			return runStillRunning(runId);
+			return { json: runStillRunning(runId) };
 		}
 		// Honor the server's Retry-After (the mapper defaults it to 5s when
 		// absent), but never sleep past the deadline (Infinity when unbounded):
@@ -789,21 +814,21 @@ async function startAndWaitForResult(
 	ctx: IExecuteFunctions,
 	conn: ApiConnection,
 	itemIndex: number,
-): Promise<IDataObject> {
+): Promise<RunItem> {
 	const startAck = await startRun(ctx, conn, itemIndex);
 	const maxWaitSeconds = ctx.getNodeParameter(
 		'maxWaitSeconds',
 		itemIndex,
 		DEFAULT_MAX_WAIT_SECONDS,
 	) as number;
-	const json = await pollForResultLoop(
+	const item = await pollForResultLoop(
 		ctx,
 		conn,
 		startAck.pipeline_run_id,
 		maxWaitSeconds,
 		itemIndex,
 	);
-	return withMethodVersion(json, startAck);
+	return { ...item, json: withMethodVersion(item.json, startAck) };
 }
 
 /**
@@ -833,7 +858,7 @@ async function startPipeline(
 	ctx: IExecuteFunctions,
 	conn: ApiConnection,
 	itemIndex: number,
-): Promise<IDataObject> {
+): Promise<RunItem> {
 	const startAck = await startRun(ctx, conn, itemIndex);
 	// `state`, `created_at` and `method_version` are HOSTED extension fields, not
 	// protocol guarantees (the protocol's RunResultStart promises
@@ -842,7 +867,7 @@ async function startPipeline(
 	const json: IDataObject = { pipeline_run_id: startAck.pipeline_run_id };
 	if (startAck.state !== undefined) json.state = startAck.state;
 	if (startAck.created_at !== undefined) json.created_at = startAck.created_at;
-	return withMethodVersion(json, startAck);
+	return { json: withMethodVersion(json, startAck) };
 }
 
 /**
@@ -855,7 +880,7 @@ async function pollRunResult(
 	ctx: IExecuteFunctions,
 	conn: ApiConnection,
 	itemIndex: number,
-): Promise<IDataObject> {
+): Promise<RunItem> {
 	const runId = readRunId(ctx, itemIndex);
 	const maxWaitSeconds = ctx.getNodeParameter(
 		'maxWaitSeconds',
@@ -875,17 +900,17 @@ async function getRunResult(
 	ctx: IExecuteFunctions,
 	conn: ApiConnection,
 	itemIndex: number,
-): Promise<IDataObject> {
+): Promise<RunItem> {
 	const runId = readRunId(ctx, itemIndex);
 	const { outcome } = await readResult(ctx, conn, runId, itemIndex);
-	if (outcome.kind === 'completed') {
-		return { ...(await loadStoredTexts(ctx, conn, outcome.body, itemIndex)), status: 'COMPLETED' };
-	}
+	if (outcome.kind === 'completed') return await completedItem(ctx, conn, outcome.body, itemIndex);
 	if (outcome.kind === 'running') {
 		return {
-			status: 'RUNNING',
-			pipeline_run_id: runId,
-			message: 'Still running — fetch again later with this pipeline_run_id.',
+			json: {
+				status: 'RUNNING',
+				pipeline_run_id: runId,
+				message: 'Still running — fetch again later with this pipeline_run_id.',
+			},
 		};
 	}
 	// Single-shot cannot poll through the mid-write window, so report it the same
@@ -893,9 +918,11 @@ async function getRunResult(
 	// here would fail a run that is about to be perfectly retrievable.
 	if (outcome.kind === 'missingMainStuff') {
 		return {
-			status: 'RUNNING',
-			pipeline_run_id: runId,
-			message: RESULT_MID_WRITE_MESSAGE,
+			json: {
+				status: 'RUNNING',
+				pipeline_run_id: runId,
+				message: RESULT_MID_WRITE_MESSAGE,
+			},
 		};
 	}
 	throwResultError(ctx, await enrichFailureOutcome(ctx, conn, runId, outcome), itemIndex);
@@ -1155,7 +1182,7 @@ export class Pipelex implements INodeType {
 				},
 			},
 			// Files from earlier nodes. n8n carries a file as binary data on the item,
-			// while a Document or Image input takes a file reference — so each row
+			// while a Document, Image or Audio input takes a file reference — so each row
 			// names an input and the binary field that fills it, and the node uploads
 			// the file to Pipelex storage and passes the reference. A fixedCollection
 			// like the inline-method pair, for the same compact `+ Add …` control.
@@ -1169,7 +1196,7 @@ export class Pipelex implements INodeType {
 				},
 				default: {},
 				description:
-					'Method inputs filled with a file from the incoming item, such as a mail attachment or a downloaded Drive file. The node uploads each file to Pipelex storage and passes its reference as the input, keeping the file name and MIME type. An input set here must not also be set in Inputs.',
+					'Method inputs filled with a file from the incoming item, such as a mail attachment, a downloaded Drive file or a voice recording. The node uploads each file to Pipelex storage and passes its reference as the input, keeping the file name and MIME type. An input set here must not also be set in Inputs.',
 				displayOptions: {
 					show: {
 						operation: START_OPERATIONS,
@@ -1187,7 +1214,7 @@ export class Pipelex implements INodeType {
 								default: '',
 								placeholder: 'e.g., document',
 								description:
-									'The method input to fill, named as it would be keyed in Inputs. Its concept must be a Document or an Image, or refine one.',
+									'The method input to fill, named as it would be keyed in Inputs. Its concept must be a Document, an Image or an Audio, or refine one.',
 							},
 							{
 								displayName: 'Input Binary Field',
@@ -1323,7 +1350,7 @@ export class Pipelex implements INodeType {
 						itemIndex: i,
 					});
 				}
-				let json: IDataObject;
+				let item: RunItem;
 				switch (operation) {
 					// `execute` is the saved-operation value of the published 0.0.x
 					// node (its start+internal-poll "Execute Pipeline" op). It is no
@@ -1333,23 +1360,27 @@ export class Pipelex implements INodeType {
 					// comment-only case would trip `no-fallthrough`.)
 					case 'startAndPoll':
 					case 'execute':
-						json = await startAndWaitForResult(this, conn, i);
+						item = await startAndWaitForResult(this, conn, i);
 						break;
 					case 'start':
-						json = await startPipeline(this, conn, i);
+						item = await startPipeline(this, conn, i);
 						break;
 					case 'poll':
-						json = await pollRunResult(this, conn, i);
+						item = await pollRunResult(this, conn, i);
 						break;
 					case 'getResult':
-						json = await getRunResult(this, conn, i);
+						item = await getRunResult(this, conn, i);
 						break;
 					default:
 						throw new NodeOperationError(this.getNode(), `Unknown operation: ${operation}`, {
 							itemIndex: i,
 						});
 				}
-				returnData.push({ json: sanitizeResult(json), pairedItem: { item: i } });
+				returnData.push({
+					json: sanitizeResult(item.json),
+					...(item.binary === undefined ? {} : { binary: item.binary }),
+					pairedItem: { item: i },
+				});
 			} catch (error) {
 				if (this.continueOnFail()) {
 					returnData.push({

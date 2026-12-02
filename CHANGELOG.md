@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Audio inputs**: a `Binary Inputs` row fills an `Audio` input, or one of a concept refining it, as it fills a `Document` or an `Image`, and an audio file n8n types `application/octet-stream` is typed by its extension (`.mp3`, `.m4a`, `.wav`, `.ogg`, `.opus`, `.flac`, `.webm`, `.aac`, `.aiff`, `.amr`, `.3gp`), while an extensionless recording is stored under the extension of its audio type, `audio/x-m4a` and the other names phones and sniffers use included.
+- **Audio results as binary data**: every `Audio` of a run's `main_stuff`, such as generated speech, is downloaded into the item's binary data on `Start & Wait for Result`, `Poll & Get Result` and `Get Run Result`, the first file in `data` and the next in `data_1`, `data_2` and so on, named after its `filename` or `title` with the extension of its type, and the item's new `binary_fields` maps each field to the path of its `Audio` in `main_stuff`; the JSON content stays in `main_stuff`. Which values are audio is read from the run's concepts, only `pipelex-storage://` references (resolved through `POST /v1/resolve-storage-url/bulk` and streamed from storage) and `data:` URLs are read, an `Audio` under another URL is handed on as its JSON alone, and a file that cannot be downloaded fails the item naming its path and the run to fetch again.
+
 ## [v0.4.1] - 2026-11-28
 
 ### Fixed

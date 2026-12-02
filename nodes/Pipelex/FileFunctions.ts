@@ -741,6 +741,16 @@ export async function requestFileLink(
 	return answer.link;
 }
 
+/**
+ * One read of a file from storage: the presigned `url`, the name the messages give the file, and
+ * its size in bytes when it is known, which sets the read's deadline.
+ */
+export interface StorageDownload {
+	url: string;
+	fileName: string;
+	size?: number;
+}
+
 /** The message a download's stream is destroyed with when its deadline passes or the execution is cancelled. */
 const DOWNLOAD_STOPPED_MESSAGE = 'The download from storage was stopped.';
 
@@ -804,16 +814,15 @@ export function storageDownloadRefusalMessage(
  */
 export async function downloadFromLink<T>(
 	ctx: IExecuteFunctions,
-	link: UsableFileLink,
-	file: FileSummary,
+	link: StorageDownload,
 	itemIndex: number,
 	store: (body: Buffer | BodyStream) => Promise<T>,
 ): Promise<T> {
 	const origin = storageOrigin(link.url) ?? 'storage';
-	const fileName = link.name ?? file.name;
+	const fileName = link.fileName;
 	const subject = `"${fileName}"`;
 	const cancelSignal = ctx.getExecutionCancelSignal();
-	const size = typeof file.size === 'number' && Number.isFinite(file.size) && file.size > 0 ? file.size : 0;
+	const size = typeof link.size === 'number' && Number.isFinite(link.size) && link.size > 0 ? link.size : 0;
 	const limitMs = uploadTimeoutMs(size);
 	const { deadline, signal, release } = storageReadDeadline(limitMs, cancelSignal);
 
@@ -1042,8 +1051,7 @@ export async function downloadFile(
 	// would read it from the name, then from storage's `Content-Type`.
 	const binary = await downloadFromLink(
 		ctx,
-		link,
-		file,
+		{ url: link.url, fileName: link.name ?? file.name, size: file.size },
 		itemIndex,
 		async (body) => await ctx.helpers.prepareBinaryData(body, fileName, mediaType),
 	);
