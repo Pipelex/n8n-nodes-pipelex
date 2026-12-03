@@ -519,9 +519,7 @@ export function decodeDataUrl(url: string, maxBytes: number): Buffer | 'malforme
 	}
 	// A decoded byte takes at most three characters (`%XX`), so this many characters hold more.
 	if (Math.ceil(payload.length / 3) > maxBytes) return 'too_large';
-	const bytes = percentDecode(payload);
-	if (bytes === 'malformed') return 'malformed';
-	return bytes.length > maxBytes ? 'too_large' : bytes;
+	return percentDecode(payload, maxBytes);
 }
 
 /** Whether a UTF-16 code unit is an ASCII hex digit. */
@@ -534,26 +532,35 @@ function isHexDigit(code: number): boolean {
  * every other character its UTF-8 bytes. `decodeURIComponent` would refuse escapes that do not form
  * UTF-8 (`%FF`), which a binary `data:` URL, such as an audio file's, is made of; a text that is not
  * UTF-8 is refused later, by its own decode. `'malformed'` when a `%` is not followed by two hex
- * digits. One linear pass.
+ * digits, `'too_large'` as soon as the bytes would pass `maxBytes`: the buffer is never larger than
+ * the cap, since a payload of multibyte characters passes the caller's character-count precheck
+ * with up to three times the cap in UTF-8 bytes. One linear pass.
  */
-function percentDecode(payload: string): Buffer | 'malformed' {
-	// Never longer than the payload's UTF-8 bytes: an escape's three bytes give one.
-	const out = Buffer.alloc(Buffer.byteLength(payload, 'utf8'));
+function percentDecode(payload: string, maxBytes: number): Buffer | 'malformed' | 'too_large' {
+	// Never longer than the payload's UTF-8 bytes (an escape's three bytes give one), nor the cap.
+	const out = Buffer.alloc(Math.min(Buffer.byteLength(payload, 'utf8'), maxBytes));
 	let length = 0;
 	let literalStart = 0;
+	// Each run of literal characters is measured before it is written: `write` cuts a run short silently.
+	const writeLiteral = (end: number): boolean => {
+		const run = payload.slice(literalStart, end);
+		if (length + Buffer.byteLength(run, 'utf8') > maxBytes) return false;
+		length += out.write(run, length, 'utf8');
+		return true;
+	};
 	for (let index = 0; index < payload.length; ) {
 		if (payload.charCodeAt(index) !== 37) {
 			index += 1;
 			continue;
 		}
 		if (!isHexDigit(payload.charCodeAt(index + 1)) || !isHexDigit(payload.charCodeAt(index + 2))) return 'malformed';
-		length += out.write(payload.slice(literalStart, index), length, 'utf8');
+		if (!writeLiteral(index) || length + 1 > maxBytes) return 'too_large';
 		out[length] = Number.parseInt(payload.slice(index + 1, index + 3), 16);
 		length += 1;
 		index += 3;
 		literalStart = index;
 	}
-	length += out.write(payload.slice(literalStart), length, 'utf8');
+	if (!writeLiteral(payload.length)) return 'too_large';
 	return out.subarray(0, length);
 }
 

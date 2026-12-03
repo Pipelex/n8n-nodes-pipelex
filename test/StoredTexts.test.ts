@@ -24,6 +24,7 @@ import {
 	BULK_RESOLVE_MAX_URIS,
 	STORED_TEXTS_ITEM_MAX_BYTES,
 	STORED_TEXT_MAX_BYTES,
+	decodeDataUrl,
 	findStoredTexts,
 	mainStuffNode,
 	renderPath,
@@ -748,6 +749,18 @@ describe('stored texts — data: URLs', () => {
 
 		expect(failure.message).toContain('MiB');
 		expect(from.mock.calls.some((call) => (call as unknown[])[1] === 'base64')).toBe(false);
+	});
+
+	it('stops a percent-encoded payload at the cap, never allocating past it', () => {
+		const alloc = vi.spyOn(Buffer, 'alloc');
+
+		// Ten characters pass the character-count precheck, but their UTF-8 is twenty bytes.
+		expect(decodeDataUrl(`data:text/plain,${'é'.repeat(10)}`, 12)).toBe('too_large');
+		expect(decodeDataUrl(`data:text/plain,${'%41'.repeat(13)}`, 12)).toBe('too_large');
+		expect(decodeDataUrl(`data:text/plain,é%41${'b'.repeat(9)}`, 12)).toEqual(Buffer.from(`éA${'b'.repeat(9)}`, 'utf8'));
+		expect(decodeDataUrl(`data:text/plain,${'%41'.repeat(12)}`, 12)).toEqual(Buffer.alloc(12, 0x41));
+		expect(alloc.mock.calls.every((call) => (call[0] as number) <= 12)).toBe(true);
+		alloc.mockRestore();
 	});
 
 	it('never writes a data: URL whole into the error', async () => {
