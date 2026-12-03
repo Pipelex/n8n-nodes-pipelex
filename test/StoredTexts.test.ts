@@ -728,6 +728,17 @@ describe('stored texts — data: URLs', () => {
 		expect((await runGetResult(unpadded.http)).main_stuff).toEqual({ text: 'AB' });
 	});
 
+	it('reads a percent-encoded text, refuses a broken escape, and tells bytes that are not UTF-8 apart', async () => {
+		const encoded = mockBoundary({ body: results('native.Text', { url: 'data:text/plain,caf%C3%A9 au lait', size: 14 }) });
+		expect((await runGetResult(encoded.http)).main_stuff).toEqual({ text: 'café au lait' });
+
+		const broken = mockBoundary({ body: results('native.Text', { url: 'data:text/plain,100%', size: 4 }) });
+		expect((await failureOf(broken.http)).message).toContain('does not decode');
+
+		const notText = mockBoundary({ body: results('native.Text', { url: 'data:text/plain,%FF%FE', size: 2 }) });
+		expect((await failureOf(notText.http)).message).toContain('UTF-8');
+	});
+
 	it('refuses a data: URL over the cap without decoding it', async () => {
 		const payload = 'A'.repeat(4 * Math.ceil((STORED_TEXT_MAX_BYTES + 3) / 3));
 		const from = vi.spyOn(Buffer, 'from');

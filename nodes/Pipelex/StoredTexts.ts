@@ -519,13 +519,42 @@ export function decodeDataUrl(url: string, maxBytes: number): Buffer | 'malforme
 	}
 	// A decoded byte takes at most three characters (`%XX`), so this many characters hold more.
 	if (Math.ceil(payload.length / 3) > maxBytes) return 'too_large';
-	let bytes: Buffer;
-	try {
-		bytes = Buffer.from(decodeURIComponent(payload), 'utf8');
-	} catch {
-		return 'malformed';
-	}
+	const bytes = percentDecode(payload);
+	if (bytes === 'malformed') return 'malformed';
 	return bytes.length > maxBytes ? 'too_large' : bytes;
+}
+
+/** Whether a UTF-16 code unit is an ASCII hex digit. */
+function isHexDigit(code: number): boolean {
+	return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
+/**
+ * A percent-encoded payload's bytes: each `%XX` is the byte it names, whatever bytes come next, and
+ * every other character its UTF-8 bytes. `decodeURIComponent` would refuse escapes that do not form
+ * UTF-8 (`%FF`), which a binary `data:` URL, such as an audio file's, is made of; a text that is not
+ * UTF-8 is refused later, by its own decode. `'malformed'` when a `%` is not followed by two hex
+ * digits. One linear pass.
+ */
+function percentDecode(payload: string): Buffer | 'malformed' {
+	// Never longer than the payload's UTF-8 bytes: an escape's three bytes give one.
+	const out = Buffer.alloc(Buffer.byteLength(payload, 'utf8'));
+	let length = 0;
+	let literalStart = 0;
+	for (let index = 0; index < payload.length; ) {
+		if (payload.charCodeAt(index) !== 37) {
+			index += 1;
+			continue;
+		}
+		if (!isHexDigit(payload.charCodeAt(index + 1)) || !isHexDigit(payload.charCodeAt(index + 2))) return 'malformed';
+		length += out.write(payload.slice(literalStart, index), length, 'utf8');
+		out[length] = Number.parseInt(payload.slice(index + 1, index + 3), 16);
+		length += 1;
+		index += 3;
+		literalStart = index;
+	}
+	length += out.write(payload.slice(literalStart), length, 'utf8');
+	return out.subarray(0, length);
 }
 
 /** Why a stored text could not be loaded: a reason in the SDK's vocabulary, and the sentence a person reads. */

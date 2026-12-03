@@ -440,6 +440,16 @@ describe('audio — a result handed back as binary data', () => {
 		expect(boundary.fetched).toEqual([]);
 	});
 
+	it('decodes a percent-encoded data: URL byte for byte, escapes that are not UTF-8 included', async () => {
+		const body = results('native.Audio', audio('data:audio/mpeg,ID3%FF%FB%00', { filename: 'beep.mp3', mime_type: 'audio/mpeg' }));
+		const { http } = mockBoundary({ bodies: [body] });
+		const { ctx } = makeContext({ operation: 'getResult', http });
+
+		const [[item]] = await Pipelex.prototype.execute.call(ctx);
+
+		expect([...Buffer.from((item.binary?.data as IBinaryData).data, 'base64')]).toEqual([0x49, 0x44, 0x33, 0xff, 0xfb, 0x00]);
+	});
+
 	it('leaves an Audio under another URL as its JSON, reading no host the workflow did not choose', async () => {
 		const body = results('native.Audio', audio('https://elsewhere.example/speech.mp3'));
 		const { boundary, http } = mockBoundary({ bodies: [body] });
