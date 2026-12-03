@@ -546,7 +546,10 @@ describe('audio — a result handed back as binary data', () => {
 		const failure = await failureOf(makeContext({ operation: 'getResult', http }).ctx);
 
 		expect(failure.message).toContain('the audio file at $ in main_stuff could not be downloaded');
+		expect(failure.message).toContain("storage no longer holds the file's bytes.");
 		expect(failure.message).toContain(RUN_ID);
+		// Retrying the item could start a new, paid run: the only advice is to fetch the result again.
+		expect(failure.message).not.toMatch(/retry the item|still lists the file/i);
 		expect(`${failure.message} ${failure.description}`).not.toContain(SECRET_SIGNATURE);
 	});
 

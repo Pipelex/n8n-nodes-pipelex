@@ -40,7 +40,7 @@ import {
 	type IExecuteFunctions,
 } from 'n8n-workflow';
 
-import { binaryFileNameOf, downloadFromLink, fileExtensionOf } from './FileFunctions';
+import { RUN_RESULT_DOWNLOAD_ADVICE, binaryFileNameOf, downloadFromLink, fileExtensionOf } from './FileFunctions';
 import { scalarText, type ApiConnection } from './GenericFunctions';
 import {
 	DEFAULT_CONTENT_TYPE,
@@ -257,10 +257,11 @@ async function storeAudio(
 		}
 		try {
 			// No size is stated for an audio file, so the read is given the deadline of the largest
-			// file Pipelex holds.
+			// file Pipelex holds. Its failures advise nothing of their own: retrying the item could
+			// start a new run, and the item's error says to fetch the result again ({@link audioError}).
 			binary = await downloadFromLink(
 				ctx,
-				{ url: resolution.link, fileName, size: MAX_UPLOAD_BYTES },
+				{ url: resolution.link, fileName, size: MAX_UPLOAD_BYTES, advice: RUN_RESULT_DOWNLOAD_ADVICE },
 				itemIndex,
 				async (body) => await ctx.helpers.prepareBinaryData(body, fileName, mimeType),
 			);
