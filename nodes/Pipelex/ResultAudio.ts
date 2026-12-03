@@ -73,6 +73,9 @@ export const AUDIO_CONCEPT = 'native.Audio';
 /** The input-form kind of an `Audio` field, since MTHDS standard 10.0.0. */
 const AUDIO_FORM_KIND = 'audio';
 
+/** The prefix every audio MIME type starts with. */
+const AUDIO_TYPE_PREFIX = 'audio/';
+
 /** The binary field the first audio file lands in: n8n's default. */
 export const FIRST_AUDIO_BINARY_FIELD = 'data';
 
@@ -117,15 +120,25 @@ export function findAudioFiles(value: unknown, node: FormNode): AudioSite[] {
 	return sites;
 }
 
-/** Whether a value holds anything shaped like an audio content: an object with a string `url` and an `audio/` MIME type. */
+/** Whether a `url` is one the node downloads: a Pipelex storage reference or a `data:` URL. */
+function isDownloadable(url: string): boolean {
+	return isStorageReference(url) || url.startsWith(DATA_URL_SCHEME);
+}
+
+/**
+ * Whether a value holds anything shaped like an audio content the node would download: an object
+ * with an `audio/` MIME type and a `url` that is a storage reference or a `data:` URL. An `Audio`
+ * under any other URL is never downloaded, so it never makes the poll wait for its concept.
+ */
 export function mayHoldAudio(value: unknown): boolean {
 	if (Array.isArray(value)) return value.some(mayHoldAudio);
 	if (typeof value !== 'object' || value === null) return false;
 	const fields = value as Record<string, unknown>;
 	if (
 		typeof fields.url === 'string' &&
+		isDownloadable(fields.url) &&
 		typeof fields.mime_type === 'string' &&
-		fields.mime_type.trim().toLowerCase().startsWith('audio/')
+		fields.mime_type.trim().toLowerCase().startsWith(AUDIO_TYPE_PREFIX)
 	) {
 		return true;
 	}
@@ -160,7 +173,8 @@ function referenceName(url: string): string {
 /**
  * The name and MIME type a downloaded audio file takes: the content's `filename`, else its
  * `title`, else the last segment of its reference, made safe as a file name
- * ({@link binaryFileNameOf}) and given the extension of its MIME type when it has none; the type
+ * ({@link binaryFileNameOf}) and given the extension of its MIME type when it does not already end
+ * in an audio extension (`Episode 1.2` typed `audio/mpeg` gives `Episode 1.2.mp3`); the type
  * is the content's `mime_type`, else the one its name's extension says, else none, and n8n reads
  * it from the name.
  */
@@ -169,7 +183,9 @@ export function describeAudioFile(site: AudioSite): { fileName: string; mimeType
 	const named =
 		scalarText(site.content.filename) || scalarText(site.content.title) || referenceName(site.url) || FALLBACK_AUDIO_NAME;
 	let fileName = binaryFileNameOf(named);
-	if (fileExtensionOf(fileName) === undefined && declared) {
+	// A dot inside a title (`Episode 1.2`, `Mr.Smith`) is not an audio extension: the type's own is
+	// added whenever the name's last segment does not name an audio type.
+	if (declared && !guessContentType(fileName).startsWith(AUDIO_TYPE_PREFIX)) {
 		const extension = extensionForContentType(declared);
 		if (extension) fileName = `${fileName}.${extension}`;
 	}
@@ -285,9 +301,7 @@ export async function loadResultAudio(
 	}
 	const node = mainStuffNode(result);
 	if (node === null) return { json: result };
-	const sites = findAudioFiles(result.main_stuff, node).filter(
-		(site) => isStorageReference(site.url) || site.url.startsWith(DATA_URL_SCHEME),
-	);
+	const sites = findAudioFiles(result.main_stuff, node).filter((site) => isDownloadable(site.url));
 	if (sites.length === 0) return { json: result };
 
 	const load: LoadContext = { ctx, itemIndex, runId, subject: AUDIO_SUBJECT };

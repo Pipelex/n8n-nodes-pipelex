@@ -262,6 +262,15 @@ describe('audio — types and names', () => {
 			fileName: '..-..-etc-greeting.ogg',
 			mimeType: 'audio/ogg',
 		});
+		// A dot inside a title is not an extension: the type's own is still added.
+		expect(describeAudioFile(site({ title: 'Episode 1.2', mime_type: 'audio/mpeg' }))).toEqual({
+			fileName: 'Episode 1.2.mp3',
+			mimeType: 'audio/mpeg',
+		});
+		expect(describeAudioFile(site({ title: 'Hello Mr.Smith', mime_type: 'audio/x-wav' }))).toEqual({
+			fileName: 'Hello Mr.Smith.wav',
+			mimeType: 'audio/x-wav',
+		});
 		expect(describeAudioFile(site({}))).toEqual({ fileName: 'value.mp3', mimeType: 'audio/mpeg' });
 		expect(describeAudioFile(site({}, 'data:audio/wav;base64,UklGRg=='))).toEqual({
 			fileName: 'audio',
@@ -312,6 +321,13 @@ describe('audio — told by concept', () => {
 		expect(lacksAudioConcepts(body)).toBe(true);
 		expect(lacksAudioConcepts({ pipeline_run_id: RUN_ID, main_stuff: { answer: 42 } })).toBe(false);
 		expect(lacksAudioConcepts(results('native.Audio', audio(audioUri('a1'))))).toBe(false);
+	});
+
+	it('never waits for the concept of an Audio it would not download', () => {
+		const passedThrough = { url: 'https://example.com/speech.mp3', mime_type: 'audio/mpeg' };
+		expect(lacksAudioConcepts({ pipeline_run_id: RUN_ID, main_stuff: passedThrough })).toBe(false);
+		const inline = { url: 'data:audio/wav;base64,UklGRg==', mime_type: 'audio/wav' };
+		expect(lacksAudioConcepts({ pipeline_run_id: RUN_ID, main_stuff: inline })).toBe(true);
 	});
 });
 
