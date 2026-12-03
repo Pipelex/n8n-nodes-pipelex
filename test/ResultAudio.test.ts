@@ -329,6 +329,15 @@ describe('audio — told by concept', () => {
 		const inline = { url: 'data:audio/wav;base64,UklGRg==', mime_type: 'audio/wav' };
 		expect(lacksAudioConcepts({ pipeline_run_id: RUN_ID, main_stuff: inline })).toBe(true);
 	});
+
+	it('waits for the concept of an Audio whose type nobody recorded, known by its name or its data: URL', () => {
+		const undescribed = (mainStuff: unknown) => lacksAudioConcepts({ pipeline_run_id: RUN_ID, main_stuff: { voice: mainStuff } });
+		expect(undescribed({ url: audioUri('a1/memo.m4a') })).toBe(true);
+		expect(undescribed({ url: audioUri('a1/value'), filename: 'memo.wav', mime_type: '' })).toBe(true);
+		expect(undescribed({ url: 'data:audio/ogg;base64,T2dnUw==' })).toBe(true);
+		expect(undescribed({ url: audioUri('a1/scan.png') })).toBe(false);
+		expect(undescribed({ url: audioUri('a1/memo.mp3'), mime_type: 'application/pdf' })).toBe(false);
+	});
 });
 
 // ── An audio input ────────────────────────────────────────────────────

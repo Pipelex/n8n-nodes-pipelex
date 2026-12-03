@@ -126,22 +126,28 @@ function isDownloadable(url: string): boolean {
 }
 
 /**
+ * Whether a file content's type is audio: its `mime_type` when it has one, else, for an `Audio`
+ * whose type nobody recorded (an untyped upload a method passes through), the type its `filename`
+ * or its reference's extension says, or the type a `data:` URL states.
+ */
+function typedAsAudio(fields: Record<string, unknown>, url: string): boolean {
+	const declared = scalarText(fields.mime_type).toLowerCase();
+	if (declared) return declared.startsWith(AUDIO_TYPE_PREFIX);
+	if (url.startsWith(DATA_URL_SCHEME)) return url.slice(DATA_URL_SCHEME.length).trim().toLowerCase().startsWith(AUDIO_TYPE_PREFIX);
+	const named = scalarText(fields.filename) || referenceName(url);
+	return guessContentType(named).startsWith(AUDIO_TYPE_PREFIX);
+}
+
+/**
  * Whether a value holds anything shaped like an audio content the node would download: an object
- * with an `audio/` MIME type and a `url` that is a storage reference or a `data:` URL. An `Audio`
- * under any other URL is never downloaded, so it never makes the poll wait for its concept.
+ * with a `url` that is a storage reference or a `data:` URL, typed as audio ({@link typedAsAudio}).
+ * An `Audio` under any other URL is never downloaded, so it never makes the poll wait for its concept.
  */
 export function mayHoldAudio(value: unknown): boolean {
 	if (Array.isArray(value)) return value.some(mayHoldAudio);
 	if (typeof value !== 'object' || value === null) return false;
 	const fields = value as Record<string, unknown>;
-	if (
-		typeof fields.url === 'string' &&
-		isDownloadable(fields.url) &&
-		typeof fields.mime_type === 'string' &&
-		fields.mime_type.trim().toLowerCase().startsWith(AUDIO_TYPE_PREFIX)
-	) {
-		return true;
-	}
+	if (typeof fields.url === 'string' && isDownloadable(fields.url) && typedAsAudio(fields, fields.url)) return true;
 	return Object.values(fields).some(mayHoldAudio);
 }
 
