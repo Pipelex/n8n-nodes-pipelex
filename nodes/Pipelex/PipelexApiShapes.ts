@@ -68,6 +68,7 @@
  * | upload route for a caller holding key and bytes | `uploadFile`: base64 JSON to `POST /v1/upload` | the grant: `POST /v1/upload/grant`, then the raw bytes `PUT` to storage |
  * | a storage failure that may have written the object | retry with the same grant (the caller's choice) | never: each attempt asks a new grant |
  * | cancelling an upload | the caller's `signal` | the n8n execution's cancel signal |
+ * | an `Audio` in `main_stuff` | left as its JSON content | also downloaded as binary data on the item (`ResultAudio.ts`) |
  *
  * Why the grant rather than `uploadFile`'s base64 body: the API gateway's
  * request quota caps a base64 `POST /v1/upload` near 7.5 MiB, while a file sent
@@ -358,12 +359,12 @@ export interface UploadGrant {
 
 /**
  * The value a binary-fed input takes in the `POST /v1/start` inputs: the
- * canonical content of a `Document` or an `Image` (and of any concept refining
- * them), in the compact form the SDK's `prepareInputs` writes — no
- * `{ concept, content }` envelope, so the method's declared concept rules.
+ * canonical content of a `Document`, an `Image` or an `Audio` (and of any
+ * concept refining them), in the compact form the SDK's `prepareInputs` writes —
+ * no `{ concept, content }` envelope, so the method's declared concept rules.
  *
  * `url` is the storage reference. `filename` and `mime_type` are declared fields
- * of both native contents and carry what n8n knew about the file; `mime_type`
+ * of the native contents and carry what n8n knew about the file; `mime_type`
  * is left out when the type is unknown, so the runtime is never told a PDF is
  * `application/octet-stream`.
  */
@@ -385,7 +386,13 @@ export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 /** The type the SDK falls back to when neither n8n nor the extension says one. */
 export const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
 
-/** The SDK's extension → MIME table (`upload.ts`), for a file n8n typed as unknown. */
+/**
+ * The SDK's extension → MIME table (`upload.ts`), for a file n8n typed as
+ * unknown, plus the audio formats a recording or a generated speech comes in
+ * (`native.Audio`, MTHDS standard 10.0.0), which the node names ahead of the
+ * SDK. Within one type, the first extension listed is the one
+ * {@link extensionForContentType} gives it.
+ */
 const EXTENSION_MIME: Record<string, string> = {
 	png: 'image/png',
 	jpg: 'image/jpeg',
@@ -401,6 +408,40 @@ const EXTENSION_MIME: Record<string, string> = {
 	txt: 'text/plain',
 	csv: 'text/csv',
 	json: 'application/json',
+	mp3: 'audio/mpeg',
+	wav: 'audio/wav',
+	m4a: 'audio/mp4',
+	aac: 'audio/aac',
+	ogg: 'audio/ogg',
+	oga: 'audio/ogg',
+	opus: 'audio/opus',
+	flac: 'audio/flac',
+	webm: 'audio/webm',
+	weba: 'audio/webm',
+	aif: 'audio/aiff',
+	aiff: 'audio/aiff',
+	amr: 'audio/amr',
+	'3gp': 'audio/3gpp',
+};
+
+/**
+ * Other names of the audio types above, as file sniffers, browsers and phones
+ * write them (the runtime names a WAV `audio/x-wav` and a FLAC `audio/x-flac`,
+ * an iPhone types its M4A `audio/x-m4a`), each with the extension its file takes.
+ * Node-only: they give a name an extension, never a name a type.
+ */
+const EXTENSION_BY_ALIAS: Record<string, string> = {
+	'audio/x-wav': 'wav',
+	'audio/wave': 'wav',
+	'audio/vnd.wave': 'wav',
+	'audio/x-flac': 'flac',
+	'audio/x-m4a': 'm4a',
+	'audio/m4a': 'm4a',
+	'audio/mp3': 'mp3',
+	'audio/x-mp3': 'mp3',
+	'audio/mpeg3': 'mp3',
+	'audio/x-aac': 'aac',
+	'audio/x-aiff': 'aiff',
 };
 
 /** MIME guess from a filename extension; `application/octet-stream` when unknown. The SDK's `guessContentType`. */
@@ -415,12 +456,16 @@ export function guessContentType(filename: string): string {
  * The extension the table above gives a MIME type, or `undefined` when it has
  * none — the reverse of {@link guessContentType}, node-only, for a file whose
  * name carries no extension. The first extension listed for a type wins
- * (`image/jpeg` → `jpg`), and parameters after a `;` are ignored.
+ * (`image/jpeg` → `jpg`), an audio type's other name gives its file's extension
+ * (`audio/x-wav` → `wav`), and parameters after a `;` are ignored.
  */
 export function extensionForContentType(contentType: string): string | undefined {
 	const essence = contentType.split(';')[0].trim().toLowerCase();
 	if (!essence || essence === DEFAULT_CONTENT_TYPE) return undefined;
-	return Object.keys(EXTENSION_MIME).find((extension) => EXTENSION_MIME[extension] === essence);
+	return (
+		Object.keys(EXTENSION_MIME).find((extension) => EXTENSION_MIME[extension] === essence) ??
+		EXTENSION_BY_ALIAS[essence]
+	);
 }
 
 /**

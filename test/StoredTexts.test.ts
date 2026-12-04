@@ -24,6 +24,7 @@ import {
 	BULK_RESOLVE_MAX_URIS,
 	STORED_TEXTS_ITEM_MAX_BYTES,
 	STORED_TEXT_MAX_BYTES,
+	decodeDataUrl,
 	findStoredTexts,
 	mainStuffNode,
 	renderPath,
@@ -728,6 +729,17 @@ describe('stored texts — data: URLs', () => {
 		expect((await runGetResult(unpadded.http)).main_stuff).toEqual({ text: 'AB' });
 	});
 
+	it('reads a percent-encoded text, refuses a broken escape, and tells bytes that are not UTF-8 apart', async () => {
+		const encoded = mockBoundary({ body: results('native.Text', { url: 'data:text/plain,caf%C3%A9 au lait', size: 14 }) });
+		expect((await runGetResult(encoded.http)).main_stuff).toEqual({ text: 'café au lait' });
+
+		const broken = mockBoundary({ body: results('native.Text', { url: 'data:text/plain,100%', size: 4 }) });
+		expect((await failureOf(broken.http)).message).toContain('does not decode');
+
+		const notText = mockBoundary({ body: results('native.Text', { url: 'data:text/plain,%FF%FE', size: 2 }) });
+		expect((await failureOf(notText.http)).message).toContain('UTF-8');
+	});
+
 	it('refuses a data: URL over the cap without decoding it', async () => {
 		const payload = 'A'.repeat(4 * Math.ceil((STORED_TEXT_MAX_BYTES + 3) / 3));
 		const from = vi.spyOn(Buffer, 'from');
@@ -737,6 +749,18 @@ describe('stored texts — data: URLs', () => {
 
 		expect(failure.message).toContain('MiB');
 		expect(from.mock.calls.some((call) => (call as unknown[])[1] === 'base64')).toBe(false);
+	});
+
+	it('stops a percent-encoded payload at the cap, never allocating past it', () => {
+		const alloc = vi.spyOn(Buffer, 'alloc');
+
+		// Ten characters pass the character-count precheck, but their UTF-8 is twenty bytes.
+		expect(decodeDataUrl(`data:text/plain,${'é'.repeat(10)}`, 12)).toBe('too_large');
+		expect(decodeDataUrl(`data:text/plain,${'%41'.repeat(13)}`, 12)).toBe('too_large');
+		expect(decodeDataUrl(`data:text/plain,é%41${'b'.repeat(9)}`, 12)).toEqual(Buffer.from(`éA${'b'.repeat(9)}`, 'utf8'));
+		expect(decodeDataUrl(`data:text/plain,${'%41'.repeat(12)}`, 12)).toEqual(Buffer.alloc(12, 0x41));
+		expect(alloc.mock.calls.every((call) => (call[0] as number) <= 12)).toBe(true);
+		alloc.mockRestore();
 	});
 
 	it('never writes a data: URL whole into the error', async () => {

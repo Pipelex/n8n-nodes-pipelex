@@ -135,7 +135,7 @@ const READ_STOPPED_MESSAGE = 'The read from storage was stopped.';
 const MAIN_STUFF_ALIAS = 'main_stuff';
 const LIST_ITEMS_FIELD = 'items';
 const NATIVE_PREFIX = 'native.';
-const DATA_URL_SCHEME = 'data:';
+export const DATA_URL_SCHEME = 'data:';
 const IDENTIFIER_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
@@ -161,9 +161,10 @@ const NATIVE_MEMBERS: Readonly<Record<string, Readonly<Record<string, string | r
 	'native.TextAndImages': { text: 'native.Text', images: ['native.Image'] },
 };
 
-const NATIVE_FILE_KINDS: Readonly<Record<string, 'image' | 'document'>> = {
+const NATIVE_FILE_KINDS: Readonly<Record<string, 'image' | 'document' | 'audio'>> = {
 	'native.Image': 'image',
 	'native.Document': 'document',
+	'native.Audio': 'audio',
 };
 
 // ── Concept tests ────────────────────────────────────────────────────
@@ -249,10 +250,19 @@ function mainStuffConcept(result: IDataObject): string | null {
 export function lacksStoredTextConcepts(result: IDataObject): boolean {
 	if (result.main_stuff === undefined || result.main_stuff === null) return false;
 	if (!mayHoldStoredTexts(result.main_stuff)) return false;
+	return !mainStuffDescribed(result);
+}
+
+/**
+ * Whether a result says what its `main_stuff` is: the working memory names its concept, and that
+ * concept is a native, whose shape the walk knows, or one an `output_form` / `input_form` node
+ * describes.
+ */
+export function mainStuffDescribed(result: IDataObject): boolean {
 	const conceptRef = mainStuffConcept(result);
-	if (conceptRef === null) return true;
-	if (conceptRef.startsWith(NATIVE_PREFIX)) return false;
-	return formNodeForConcept(conceptRef, result) === undefined;
+	if (conceptRef === null) return false;
+	if (conceptRef.startsWith(NATIVE_PREFIX)) return true;
+	return formNodeForConcept(conceptRef, result) !== undefined;
 }
 
 /**
@@ -437,16 +447,29 @@ function storedTextReferenceUrl(value: unknown, kind: StoredTextKind): string | 
 /** Every stored text's reference in `value`, in walk order, the concept at each path read off `node`. */
 export function findStoredTexts(value: unknown, node: FormNode): StoredTextSite[] {
 	const sites: StoredTextSite[] = [];
+	walkDescribed(value, node, (current, described, segments) => {
+		const kind = storedTextKindOfNode(described);
+		if (kind === null) return false;
+		const url = storedTextReferenceUrl(current, kind);
+		if (url !== null) sites.push({ segments, kind, url, reference: current as Record<string, unknown> });
+		return true;
+	});
+	return sites;
+}
+
+/**
+ * Walk `value` depth first, in key and index order, with the node describing each place (read off
+ * `node`, `undefined` where nothing describes it) and the path to it. `stop` decides each place:
+ * `true` when it has taken the value there, whose children are then not walked.
+ */
+export function walkDescribed(
+	value: unknown,
+	node: FormNode,
+	stop: (current: unknown, described: FormNode | undefined, segments: PathSegment[]) => boolean,
+): void {
 	const trail: PathSegment[] = [];
 	const visit = (current: unknown, described: FormNode | undefined): void => {
-		const kind = storedTextKindOfNode(described);
-		if (kind !== null) {
-			const url = storedTextReferenceUrl(current, kind);
-			if (url !== null) {
-				sites.push({ segments: [...trail], kind, url, reference: current as Record<string, unknown> });
-			}
-			return;
-		}
+		if (stop(current, described, [...trail])) return;
 		if (Array.isArray(current)) {
 			current.forEach((entry, index) => {
 				trail.push(index);
@@ -464,11 +487,10 @@ export function findStoredTexts(value: unknown, node: FormNode): StoredTextSite[
 		}
 	};
 	visit(value, node);
-	return sites;
 }
 
 /** A string that is a storage reference: the scheme, then at least one character. */
-function isStorageReference(url: string): boolean {
+export function isStorageReference(url: string): boolean {
 	return url.startsWith(PIPELEX_STORAGE_SCHEME) && url.length > PIPELEX_STORAGE_SCHEME.length;
 }
 
@@ -483,7 +505,7 @@ function isStorageReference(url: string): boolean {
  * length that is not one past a multiple of four and nothing outside the alphabet. Every test is
  * one linear pass, never a pattern a method's payload could drive into backtracking.
  */
-function decodeDataUrl(url: string, maxBytes: number): Buffer | 'malformed' | 'too_large' {
+export function decodeDataUrl(url: string, maxBytes: number): Buffer | 'malformed' | 'too_large' {
 	const comma = url.indexOf(',');
 	if (comma < 0) return 'malformed';
 	const header = url.slice(DATA_URL_SCHEME.length, comma);
@@ -497,13 +519,49 @@ function decodeDataUrl(url: string, maxBytes: number): Buffer | 'malformed' | 't
 	}
 	// A decoded byte takes at most three characters (`%XX`), so this many characters hold more.
 	if (Math.ceil(payload.length / 3) > maxBytes) return 'too_large';
-	let bytes: Buffer;
-	try {
-		bytes = Buffer.from(decodeURIComponent(payload), 'utf8');
-	} catch {
-		return 'malformed';
+	return percentDecode(payload, maxBytes);
+}
+
+/** Whether a UTF-16 code unit is an ASCII hex digit. */
+function isHexDigit(code: number): boolean {
+	return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
+/**
+ * A percent-encoded payload's bytes: each `%XX` is the byte it names, whatever bytes come next, and
+ * every other character its UTF-8 bytes. `decodeURIComponent` would refuse escapes that do not form
+ * UTF-8 (`%FF`), which a binary `data:` URL, such as an audio file's, is made of; a text that is not
+ * UTF-8 is refused later, by its own decode. `'malformed'` when a `%` is not followed by two hex
+ * digits, `'too_large'` as soon as the bytes would pass `maxBytes`: the buffer is never larger than
+ * the cap, since a payload of multibyte characters passes the caller's character-count precheck
+ * with up to three times the cap in UTF-8 bytes. One linear pass.
+ */
+function percentDecode(payload: string, maxBytes: number): Buffer | 'malformed' | 'too_large' {
+	// Never longer than the payload's UTF-8 bytes (an escape's three bytes give one), nor the cap.
+	const out = Buffer.alloc(Math.min(Buffer.byteLength(payload, 'utf8'), maxBytes));
+	let length = 0;
+	let literalStart = 0;
+	// Each run of literal characters is measured before it is written: `write` cuts a run short silently.
+	const writeLiteral = (end: number): boolean => {
+		const run = payload.slice(literalStart, end);
+		if (length + Buffer.byteLength(run, 'utf8') > maxBytes) return false;
+		length += out.write(run, length, 'utf8');
+		return true;
+	};
+	for (let index = 0; index < payload.length; ) {
+		if (payload.charCodeAt(index) !== 37) {
+			index += 1;
+			continue;
+		}
+		if (!isHexDigit(payload.charCodeAt(index + 1)) || !isHexDigit(payload.charCodeAt(index + 2))) return 'malformed';
+		if (!writeLiteral(index) || length + 1 > maxBytes) return 'too_large';
+		out[length] = Number.parseInt(payload.slice(index + 1, index + 3), 16);
+		length += 1;
+		index += 3;
+		literalStart = index;
 	}
-	return bytes.length > maxBytes ? 'too_large' : bytes;
+	if (!writeLiteral(payload.length)) return 'too_large';
+	return out.subarray(0, length);
 }
 
 /** Why a stored text could not be loaded: a reason in the SDK's vocabulary, and the sentence a person reads. */
@@ -589,12 +647,30 @@ function shownReference(url: string): string {
 
 // ── Loading ──────────────────────────────────────────────────────────
 
-/** What a failed load is told by: the item, the run, and the text that failed. */
-interface LoadContext {
+/**
+ * What a failed load is told by: the item, the run, and what the node was loading, named in the
+ * messages of the bulk resolve ({@link STORED_TEXTS_SUBJECT} by default).
+ */
+export interface LoadContext {
 	ctx: IExecuteFunctions;
 	itemIndex: number;
 	runId: string;
+	subject?: LoadSubject;
 }
+
+/** How the bulk resolve's messages name what is being loaded. */
+export interface LoadSubject {
+	/** What could not be located, after "The run completed, but". */
+	located: string;
+	/** What was being loaded, as the subject of a sentence. */
+	loading: string;
+}
+
+/** The stored texts of `main_stuff`, the subject of {@link loadStoredTexts}. */
+const STORED_TEXTS_SUBJECT: LoadSubject = {
+	located: 'its long texts, which Pipelex stores apart from the result,',
+	loading: 'The stored texts',
+};
 
 /**
  * The item error for a stored text that could not be loaded: where it sits and why in the
@@ -616,7 +692,7 @@ function loadError(load: LoadContext, site: StoredTextSite, failure: LoadFailure
  * One reference's verdict from the bulk route: its signed link and when the link expires (epoch
  * milliseconds, when the route says), or the route's refusal.
  */
-type Resolution = { link: string; expiresAt: number | undefined } | LoadFailure;
+export type Resolution = { link: string; expiresAt: number | undefined } | LoadFailure;
 
 /**
  * `POST /v1/resolve-storage-url/bulk` for every reference, at most {@link BULK_RESOLVE_MAX_URIS}
@@ -627,13 +703,14 @@ type Resolution = { link: string; expiresAt: number | undefined } | LoadFailure;
  * request has its own deadline, {@link BULK_RESOLVE_TIMEOUT_MS}, linked with `stop`, and a request
  * that gets no answer fails the item naming the run, never with the HTTP client's own error.
  */
-async function resolveReferences(
+export async function resolveReferences(
 	load: LoadContext,
 	conn: ApiConnection,
 	uris: string[],
 	stop: AbortSignal | undefined,
 ): Promise<Map<string, Resolution>> {
 	const { ctx, itemIndex, runId } = load;
+	const subject = load.subject ?? STORED_TEXTS_SUBJECT;
 	const verdicts = new Map<string, Resolution>();
 	for (let start = 0; start < uris.length; start += BULK_RESOLVE_MAX_URIS) {
 		const chunk = uris.slice(start, start + BULK_RESOLVE_MAX_URIS);
@@ -659,11 +736,11 @@ async function resolveReferences(
 		// Classified outside the catch: the HTTP client's error carries the request, the API key included.
 		if (response === undefined) {
 			if (ctx.getExecutionCancelSignal()?.aborted) {
-				throw new NodeOperationError(ctx.getNode(), 'The stored texts were being loaded when the execution was cancelled.', {
+				throw new NodeOperationError(ctx.getNode(), `${subject.loading} were being loaded when the execution was cancelled.`, {
 					itemIndex,
 				});
 			}
-			const lead = 'The run completed, but its long texts, which Pipelex stores apart from the result, could not be located:';
+			const lead = `The run completed, but ${subject.located} could not be located:`;
 			const retry = `Fetch it again with the "Get Run Result" operation and pipeline_run_id "${runId}".`;
 			throw new NodeOperationError(
 				ctx.getNode(),
@@ -680,7 +757,7 @@ async function resolveReferences(
 				response.body !== null && typeof response.body === 'object' && !Array.isArray(response.body)
 					? (response.body as IDataObject)
 					: {};
-			const lead = `The run completed, but its long texts, which Pipelex stores apart from the result, could not be located (HTTP ${statusCode}).`;
+			const lead = `The run completed, but ${subject.located} could not be located (HTTP ${statusCode}).`;
 			const message =
 				statusCode === 404
 					? `${lead} The credential's Base URL offers no POST /v1/resolve-storage-url/bulk route; point it at the hosted Pipelex API.`
@@ -697,7 +774,7 @@ async function resolveReferences(
 		const items = (response.body as { items?: unknown } | null)?.items;
 		if (!Array.isArray(items) || items.length !== chunk.length) {
 			throw new NodeApiError(ctx.getNode(), {} as JsonObject, {
-				message: `Pipelex answered the request to locate the long texts of run "${runId}" with an answer the node cannot read, so they were not loaded. This is a server-side problem — report it to Pipelex support.`,
+				message: `Pipelex answered the request to locate ${subject.loading.toLowerCase()} of run "${runId}" with an answer the node cannot read, so they were not loaded. This is a server-side problem — report it to Pipelex support.`,
 				httpCode: String(statusCode),
 				itemIndex,
 			});
@@ -729,7 +806,7 @@ function readResolution(item: unknown): Resolution {
 }
 
 /** Whether a link expires too soon to start its read: within {@link LINK_EXPIRY_MARGIN_MS}. */
-function expiresSoon(resolution: { expiresAt: number | undefined }): boolean {
+export function expiresSoon(resolution: { expiresAt: number | undefined }): boolean {
 	return resolution.expiresAt !== undefined && resolution.expiresAt - LINK_EXPIRY_MARGIN_MS <= Date.now();
 }
 

@@ -143,7 +143,7 @@ Pass data from previous nodes:
 
 ## Files from earlier nodes: Binary Inputs
 
-Files travel through n8n as **binary data** on the item: a Gmail trigger puts each attachment in its own binary field (`attachment_0`, `attachment_1`, …), and the Google Drive **Download** operation puts the file in `data`. A method input whose concept is a `Document` or an `Image` (or refines one) takes a file reference instead, and **Binary Inputs** bridges the two. Each row names a method input and the binary field that fills it:
+Files travel through n8n as **binary data** on the item: a Gmail trigger puts each attachment in its own binary field (`attachment_0`, `attachment_1`, …), and the Google Drive **Download** operation puts the file in `data`. A method input whose concept is a `Document`, an `Image` or an `Audio` (or refines one) takes a file reference instead, and **Binary Inputs** bridges the two. Each row names a method input and the binary field that fills it:
 
 | Row field | What it is |
 | --- | --- |
@@ -176,13 +176,17 @@ Take a stored method that reads an invoice from its `document` input, a `Documen
 
 A Google Drive flow is the same, with a **Google Drive** node on **Download** in front of the Pipelex node: the downloaded file lands in `data`, which is the row's default, so only the Input Name needs filling.
 
+### Example: a voice memo into a method's `Audio` input
+
+A method that transcribes takes its recording as an `Audio` input, here named `recording`. Put the recording in front of the Pipelex node, from a Telegram or WhatsApp trigger, a Gmail attachment or a Drive download, and add a Binary Inputs row with Input Name `recording` and the binary field the recording sits in. An audio file is sent as any other file: its name and type are n8n's, and when n8n only knows `application/octet-stream`, the extension names the type (`.mp3`, `.m4a`, `.wav`, `.ogg`, `.opus`, `.flac`, `.webm`, `.aac`, `.aiff`, `.amr`, `.3gp`). Which formats a method's transcription model reads is the hosted plane's business: a format the model cannot read is converted for it or refused before anything is paid, with the run's error naming the formats it accepts.
+
 ### Rules
 
 - **An input is given one way.** An input named in Binary Inputs must not also be a key of Inputs: the node refuses the item rather than picking one, since either choice would silently drop a value you set. The same goes for a row naming an input twice. A row with an empty Input Name is ignored.
 - **Everything is checked before anything is sent.** A binary field missing from the item fails it with the list of the binary fields the item does carry, and so does an empty (0-byte) file or one over the size limit; nothing is uploaded and no run is started. The sizes are read from the metadata n8n keeps, so this check loads no file.
 - **One file in memory at a time.** The node loads a file only to upload it, and lets it go before loading the next, so an item with several large attachments never holds them all at once.
 - **The binary mode.** In a workflow whose binary mode is *separate* (n8n's default), Input Binary Field names a field under the item's binary data; in one whose binary mode is *combined*, where n8n keeps files inside the item's JSON, it is the path to the file there. The node resolves it with n8n's own helper, so either mode works.
-- **The file name and type** are n8n's. When the name has no extension, the node adds the one n8n recorded for the file, or failing that the one of its MIME type, since the stored object keeps the extension: a Drive export named `Invoice` is stored as `Invoice.pdf`. When n8n only knows `application/octet-stream`, the file extension decides the type (`.pdf`, `.png`, `.jpg`, …), and when neither knows, `mime_type` is left out of the input so the method is never told the wrong type.
+- **The file name and type** are n8n's. When the name has no extension, the node adds the one n8n recorded for the file, or failing that the one of its MIME type, since the stored object keeps the extension: a Drive export named `Invoice` is stored as `Invoice.pdf`, and a recording named `Voice memo` and typed `audio/x-m4a` as `Voice memo.m4a`. When n8n only knows `application/octet-stream`, the file extension decides the type (`.pdf`, `.png`, `.jpg`, `.mp3`, `.m4a`, …), and when neither knows, `mime_type` is left out of the input so the method is never told the wrong type.
 - **Size:** the hosted API accepts files up to 50 MiB. The node refuses a larger one itself, from n8n's metadata, before loading it.
 - **Where the bytes go:** the node asks the Pipelex API for an upload grant (`POST /v1/upload/grant`), then sends the file straight to Pipelex storage in one `PUT` to the address the grant names. The n8n instance must therefore reach that storage host as well as the API — worth knowing on a self-hosted n8n behind an egress allowlist. The `PUT` has a deadline of a minute plus a second for every 128 KiB of the file, counted from the start of the request; an upload that runs out of time fails the item saying it is unknown whether storage kept the file, and one whose connection never opened fails it saying storage was not reached.
 - **A failed upload fails the item before any run is created.** With *Continue On Fail*, the reason lands in the item's `error` field. An execution cancelled while its files were being stored starts no run either: the node checks for the cancel just before the start.
@@ -233,7 +237,8 @@ A completed run produces one item:
 | --- | --- |
 | `status` | always `COMPLETED` on a finished run, or `RUNNING` on a still-running output. This is the **single** completion signal — branch on it, never on anything else |
 | `pipeline_run_id` | the run's id — keep it if you may need to re-fetch |
-| `main_stuff` | your method's output, shaped by its concept: a list output arrives as an object whose `items` holds the list (`main_stuff.items[0]` is its first item), a structured output as an object of its fields, a text as `{ "text": … }`. Every text in it arrives as its value, however long (see [Long texts arrive loaded](#long-texts-arrive-loaded)) |
+| `main_stuff` | your method's output, shaped by its concept: a list output arrives as an object whose `items` holds the list (`main_stuff.items[0]` is its first item), a structured output as an object of its fields, a text as `{ "text": … }`. Every text in it arrives as its value, however long (see [Long texts arrive loaded](#long-texts-arrive-loaded)), and every audio file also arrives as binary data on the item (see [Audio arrives as binary data](#audio-arrives-as-binary-data)) |
+| `binary_fields` | only on an item carrying audio files: each binary field mapped to the path of its `Audio` in `main_stuff`, such as `{ "data": "$" }` |
 | `working_memory` | every named value the run produced, not just the main output |
 | `tokens_usages` | one record per inference call — see below |
 | `usage_assembly_error` | non-null only when usage accounting itself failed |
@@ -271,6 +276,18 @@ How it is loaded:
 - **Only `main_stuff` is loaded.** `working_memory` is handed on as the run wrote it, so a long intermediate text there is still its reference.
 
 A text that cannot be loaded fails the item (or, with **Continue On Fail**, lands in `error`), naming where it sits in `main_stuff` (`$.items[2].text_and_images.text`), its reference and why: storage no longer holds it, it belongs to another organization, it is over a limit, its `data:` URL does not decode, its bytes are not UTF-8, or its JSON is not an object. A `data:` URL is named by its media type and length alone, never its content. Each text is decoded as soon as it is read, and the first text that fails, whether reading or decoding it, stops the item's other reads still under way rather than letting them run on. The run itself completed, so the message gives its `pipeline_run_id`: fetch it again with **Get Run Result**.
+
+### Audio arrives as binary data
+
+An `Audio` in a run's output, such as the speech a method generated, is a stored file: its content in `main_stuff` is `{ "url": "pipelex-storage://…", "mime_type": "audio/mpeg", "filename": "speech.mp3", "duration_seconds": …, "source_text": … }`. **The node downloads every `Audio` of `main_stuff` into the item's binary data**, on **Start & Wait for Result**, **Poll & Get Result** and **Get Run Result**, so the next node, a Gmail, Telegram, Slack or Google Drive node, sends or saves the file as it would a downloaded attachment. The JSON content stays in `main_stuff` as the run wrote it.
+
+- **Where each file lands**: the first in the binary field `data`, n8n's default, the next in `data_1`, `data_2`, and so on, in the order the output lists them. The item's `binary_fields` maps each field to the path of its `Audio` in `main_stuff`: a method whose output is one `Audio` gives `{ "data": "$" }`, a list of two `{ "data": "$.items[0]", "data_1": "$.items[1]" }`.
+- **The file's name and type** come from the `Audio` itself: its `filename`, else its `title`, made safe as a file name, given the extension of its `mime_type` when it has none (an `audio/x-wav` recording named `Welcome` lands as `Welcome.wav`).
+- **Which values are audio is decided by the method's concepts**, as for long texts: an `Audio`, or a concept of the method's own that refines it, read from the run's `working_memory` and `output_form`. A result fetched before Pipelex has written them, while something in `main_stuff` looks like an audio file the node would download (one under a Pipelex reference or a `data:` URL, typed `audio/…` by its `mime_type` or, when it has none, by the extension of its name), is waited for on **Poll & Get Result** and **Start & Wait for Result**, and past that wait, or on **Get Run Result**, fails the item asking you to fetch it again rather than handing it on without its files.
+- **Only Pipelex's own references are read**, through the same signed links as long texts, so the n8n instance must reach storage. A `data:` URL is decoded where it is. An `Audio` under any other URL, which a method can pass through from its inputs, is handed on as its JSON alone, with no binary.
+- **Only audio is downloaded.** An `Image` or a `Document` in `main_stuff` stays its JSON content, as before; download one with the **File** resource if you need its bytes.
+
+A file that cannot be downloaded fails the item (or, with **Continue On Fail**, lands in `error`), naming where it sits in `main_stuff` and why. The run itself completed, so the message gives its `pipeline_run_id`: fetch it again with **Get Run Result**.
 
 ### When a run fails
 

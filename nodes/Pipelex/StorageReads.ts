@@ -194,7 +194,11 @@ export async function readCapped(
 	return Buffer.concat(chunks);
 }
 
-/** The verdict for storage's answer when it is not a `2xx`: never the link, nor its body past its code and message. */
+/**
+ * The verdict for storage's answer when it is not a `2xx`: never the link, nor its body past its
+ * code and message. It gives no advice: every read that uses it is of a run's result, whose error
+ * says to fetch the result again, and retrying the item could start a new, paid run.
+ */
 export function storageFailure(statusCode: number, body: string): StorageReadFailure {
 	const refusal = parseStorageError(body);
 	const status = refusal.code ? `${statusCode} ${refusal.code}` : String(statusCode);
@@ -208,7 +212,7 @@ export function storageFailure(statusCode: number, body: string): StorageReadFai
 		return { reason: 'not_found', detail: `storage no longer holds it (${status}).` };
 	}
 	if (statusCode === 401 || statusCode === 403) {
-		return { reason: 'store_refused', detail: `storage refused the signed link (${status}). Retry the item.` };
+		return { reason: 'store_refused', detail: `storage refused the signed link (${status}).` };
 	}
-	return { reason: 'store_error', detail: `storage failed to send it (${status}). Retry the item.` };
+	return { reason: 'store_error', detail: `storage failed to send it (${status}).` };
 }

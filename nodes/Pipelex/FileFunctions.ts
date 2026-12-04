@@ -741,6 +741,53 @@ export async function requestFileLink(
 	return answer.link;
 }
 
+/**
+ * What a download's failure messages tell the reader to do. The File resource's Download retries
+ * the item, which asks for a new link ({@link FILE_DOWNLOAD_ADVICE}). A read of a run's result must
+ * not say so: retrying the item of a Start & Wait for Result starts a new, paid run, when fetching
+ * the completed result again is all it takes. Its caller passes {@link RUN_RESULT_DOWNLOAD_ADVICE},
+ * which advises nothing, and adds its own advice.
+ */
+export interface DownloadAdvice {
+	/** The sentence closing a failure a second try may get past, or `''` when the item must not be retried. */
+	retry: string;
+	/** The sentence closing a link that expired before the download started, or `''`. */
+	expired: string;
+	/** What it means that storage no longer holds the file's bytes, as the end of a sentence. */
+	missing: string;
+}
+
+/** The File resource's Download: retry the item, which asks for a new link. */
+export const FILE_DOWNLOAD_ADVICE: DownloadAdvice = {
+	retry: 'Retry the item.',
+	expired: 'Retry the item: it asks for a new link.',
+	missing: "storage no longer holds the file's bytes, though Pipelex still lists the file. Retry the item; if it fails again, report it to Pipelex support.",
+};
+
+/** A file of a run's result: no advice, since retrying the item may start a new run; the caller gives its own. */
+export const RUN_RESULT_DOWNLOAD_ADVICE: DownloadAdvice = {
+	retry: '',
+	expired: '',
+	missing: "storage no longer holds the file's bytes.",
+};
+
+/** A message with a closing piece of advice after it, when there is one. */
+function advised(message: string, advice: string): string {
+	return advice ? `${message} ${advice}` : message;
+}
+
+/**
+ * One read of a file from storage: the presigned `url`, the name the messages give the file, its
+ * size in bytes when it is known, which sets the read's deadline, and what its failures advise
+ * ({@link FILE_DOWNLOAD_ADVICE} when it is not given).
+ */
+export interface StorageDownload {
+	url: string;
+	fileName: string;
+	size?: number;
+	advice?: DownloadAdvice;
+}
+
 /** The message a download's stream is destroyed with when its deadline passes or the execution is cancelled. */
 const DOWNLOAD_STOPPED_MESSAGE = 'The download from storage was stopped.';
 
@@ -755,6 +802,7 @@ export function storageDownloadRefusalMessage(
 	statusCode: number,
 	refusal: StorageRefusal,
 	fileName: string,
+	advice: DownloadAdvice = FILE_DOWNLOAD_ADVICE,
 ): string {
 	const subject = `"${fileName}"`;
 	const status = refusal.code ? `${statusCode} ${refusal.code}` : String(statusCode);
@@ -764,20 +812,18 @@ export function storageDownloadRefusalMessage(
 	if (statusCode >= 400 && statusCode < 500) {
 		const lead = `Storage refused the download of ${subject} (${status})`;
 		if (refusal.message && /expired/i.test(refusal.message)) {
-			return `${lead}: the download link expired before the download started. Retry the item: it asks for a new link.`;
+			return advised(`${lead}: the download link expired before the download started.`, advice.expired);
 		}
 		if (statusCode === 404 || refusal.code === 'NoSuchKey') {
-			return `${lead}: storage no longer holds the file's bytes, though Pipelex still lists the file. Retry the item; if it fails again, report it to Pipelex support.`;
+			return `${lead}: ${advice.missing}`;
 		}
 		if (refusal.code === 'SignatureDoesNotMatch') {
 			return `${lead}: the request differs from what the download link signed. Something between n8n and storage changed it (a proxy rewriting headers), or this is a bug in the node — please report it.`;
 		}
-		return refusal.message
-			? `${lead}: ${withoutFinalPeriod(refusal.message)}. Retry the item.`
-			: `${lead}. Retry the item.`;
+		return advised(refusal.message ? `${lead}: ${withoutFinalPeriod(refusal.message)}.` : `${lead}.`, advice.retry);
 	}
 	const detail = refusal.message ? `: ${withoutFinalPeriod(refusal.message)}` : '';
-	return `Storage failed to send ${subject} (${status})${detail}. Retry the item.`;
+	return advised(`Storage failed to send ${subject} (${status})${detail}.`, advice.retry);
 }
 
 /**
@@ -804,16 +850,16 @@ export function storageDownloadRefusalMessage(
  */
 export async function downloadFromLink<T>(
 	ctx: IExecuteFunctions,
-	link: UsableFileLink,
-	file: FileSummary,
+	link: StorageDownload,
 	itemIndex: number,
 	store: (body: Buffer | BodyStream) => Promise<T>,
 ): Promise<T> {
 	const origin = storageOrigin(link.url) ?? 'storage';
-	const fileName = link.name ?? file.name;
+	const fileName = link.fileName;
 	const subject = `"${fileName}"`;
+	const advice = link.advice ?? FILE_DOWNLOAD_ADVICE;
 	const cancelSignal = ctx.getExecutionCancelSignal();
-	const size = typeof file.size === 'number' && Number.isFinite(file.size) && file.size > 0 ? file.size : 0;
+	const size = typeof link.size === 'number' && Number.isFinite(link.size) && link.size > 0 ? link.size : 0;
 	const limitMs = uploadTimeoutMs(size);
 	const { deadline, signal, release } = storageReadDeadline(limitMs, cancelSignal);
 
@@ -826,7 +872,7 @@ export async function downloadFromLink<T>(
 	const outOfTime = (description: string): NodeOperationError =>
 		new NodeOperationError(
 			ctx.getNode(),
-			`The download of ${subject} from storage did not finish within ${Math.round(limitMs / 1000)} s. Retry the item.`,
+			advised(`The download of ${subject} from storage did not finish within ${Math.round(limitMs / 1000)} s.`, advice.retry),
 			{ itemIndex, description },
 		);
 
@@ -888,7 +934,7 @@ export async function downloadFromLink<T>(
 					ctx.getNode(),
 					{ storage_status: statusCode, storage_error: refusal.code ?? null } as JsonObject,
 					{
-						message: storageDownloadRefusalMessage(statusCode, refusal, fileName),
+						message: storageDownloadRefusalMessage(statusCode, refusal, fileName, advice),
 						httpCode: String(statusCode),
 						itemIndex,
 					},
@@ -905,7 +951,7 @@ export async function downloadFromLink<T>(
 				if (streamFailure !== undefined) {
 					throw new NodeOperationError(
 						ctx.getNode(),
-						`The download of ${subject} from storage broke off before the whole file arrived. Retry the item.`,
+						advised(`The download of ${subject} from storage broke off before the whole file arrived.`, advice.retry),
 						{ itemIndex, description: `Network failure: ${describeNetworkFailure(streamFailure)}.` },
 					);
 				}
@@ -913,7 +959,7 @@ export async function downloadFromLink<T>(
 				// binary data store refused the file.
 				throw new NodeOperationError(
 					ctx.getNode(),
-					`n8n could not store ${subject} as binary data while downloading it. Check the storage n8n keeps binary data in (its binary data mode, and the space left there), then retry the item.`,
+					`n8n could not store ${subject} as binary data while downloading it. Check the storage n8n keeps binary data in (its binary data mode, and the space left there)${advice.retry ? ', then retry the item' : ''}.`,
 					{ itemIndex, description: `Failure: ${describeNetworkFailure(error)}.` },
 				);
 			}
@@ -1042,8 +1088,7 @@ export async function downloadFile(
 	// would read it from the name, then from storage's `Content-Type`.
 	const binary = await downloadFromLink(
 		ctx,
-		link,
-		file,
+		{ url: link.url, fileName: link.name ?? file.name, size: file.size },
 		itemIndex,
 		async (body) => await ctx.helpers.prepareBinaryData(body, fileName, mediaType),
 	);

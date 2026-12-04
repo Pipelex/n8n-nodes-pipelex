@@ -33,7 +33,8 @@ Here is some n8n documentation about [installing community nodes](https://docs.n
    - Pick an **Operation**: `Start & Wait for Result` (default — starts a run and polls internally until the result is ready), `Start Pipeline` (starts a run and returns its `pipeline_run_id` immediately), `Poll & Get Result` (waits for an already-started run by `pipeline_run_id`), or `Get Run Result` (one-shot, non-blocking fetch by `pipeline_run_id`)
    - Provide a `Pipe Code`, inline `MTHDS Bundles`, or a stored `Method ID`
    - Set `Inputs` as a JSON object matching your pipeline's expected inputs
-   - Feed a file from an earlier node (a Gmail attachment, a Drive download) into a `Document` or `Image` input with `Binary Inputs` — see [Files from earlier nodes](./usage.md#files-from-earlier-nodes-binary-inputs)
+   - Feed a file from an earlier node (a Gmail attachment, a Drive download, a voice memo) into a `Document`, `Image` or `Audio` input with `Binary Inputs` — see [Files from earlier nodes](./usage.md#files-from-earlier-nodes-binary-inputs)
+   - Generated audio, such as a method's speech, arrives as binary data on the item — see [Audio arrives as binary data](./usage.md#audio-arrives-as-binary-data)
    - To read your organization's files instead of running a method, set **Resource** to **File**: `Get Many` lists them and `Download` fetches one by its name or ID — see [Team Files](./team-files.md)
 
 4. **Copy paste an example from the [Examples](./examples.md) page**

@@ -907,7 +907,7 @@ export async function requestResult(
 // ── Binary inputs: an n8n file becomes a method input ───────────────────────
 //
 // Files move through n8n as binary data on the item. A method input whose
-// concept is a Document or an Image takes a file reference, so the node stores
+// concept is a Document, an Image or an Audio takes a file reference, so the node stores
 // each mapped binary in Pipelex storage and puts the returned
 // `pipelex-storage://` reference into the start body's inputs.
 //
