@@ -39,7 +39,7 @@ import { USER_AGENT } from './UserAgent';
 // system — an earlier version of this message named a `runs:execute` scope that
 // does not exist and sent users hunting for it.
 // It is deliberately NOT phrased as a self-service fix: API access is a
-// server-side account flag the user cannot toggle in the webapp, so telling them
+// server-side account flag the user cannot toggle in the Pipelex Studio, so telling them
 // to "enable it and retry" would be a dead end. Point them at support instead.
 export const FORBIDDEN_MESSAGE =
 	'Pipelex refused this run (HTTP 403). Access to the run API is granted per account, not per key, so a valid key can still be refused — the credential test only checks that the token is valid. This is not a setting you can switch on yourself: ask Pipelex to enable API access for your account (https://go.pipelex.com/discord).';
@@ -677,12 +677,13 @@ export async function requestRunStatus(
  * available"* — true, and useless. The actual cause (`PipeRunInputsError:
  * missing required inputs: illustrations`, and the like) is a separate stored
  * artifact: the runner posts it on the completion callback and the platform keeps
- * it as `error` on the run row (`RunPublic.error`, "surfaced so the webapp can
- * tell the user WHY a run failed instead of a generic message").
+ * it as `error` on the run row (`RunPublic.error`), surfaced so the Pipelex Studio
+ * can tell the user WHY a run failed instead of a generic message.
  *
- * So a failure needs a second read to be explicable, exactly as `pipelex-app`
- * does it (`use-method-runs.ts`: the terminal signal "carries only the terminal
- * status, not the reason", so it fetches the run and shows `error.message`).
+ * So a failure needs a second read to be explicable, exactly as the Pipelex Studio
+ * does it (`pipelex-studio`'s `use-method-runs.ts`: the terminal signal "carries
+ * only the terminal status, not the reason", so it fetches the run and shows
+ * `error.message`).
  *
  * Pure and total: returns `undefined` when the read carries no report, so the
  * caller keeps its generic fallback rather than inventing one.
